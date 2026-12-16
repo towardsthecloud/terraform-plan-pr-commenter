@@ -46009,6 +46009,11 @@ var TERRAFORM_COMMON_PRICING_INPUTS = Object.freeze({
 });
 var TERRAFORM_RESOURCE_PRICING_INPUTS = Object.freeze({
   aws_ebs_volume: { type: "VolumeType" },
+  aws_pricingplanmanager_subscription: {
+    plan_family: "PlanFamily",
+    plan_tier: "PlanTier",
+    usage_level: "UsageLevel"
+  },
   aws_lb: { load_balancer_type: "Type" },
   aws_alb: { load_balancer_type: "Type" },
   aws_vpn_connection: { type: "Type" }
@@ -46033,6 +46038,7 @@ var RESOURCE_CHANGE_PRICING_INPUT_NAMES = /* @__PURE__ */ new Set([
   ...SPECIALIZED_PRICING_INPUT_NAMES
 ]);
 var TYPE_ONLY_TEMPLATE_PRICING_RESOURCES = /* @__PURE__ */ new Set([
+  "AWS::CloudFront::Distribution",
   "AWS::S3::Bucket",
   "AWS::SQS::Queue",
   "AWS::SNS::Topic",
