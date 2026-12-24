@@ -46970,15 +46970,17 @@ var unknownInputSchema = external_exports.object({
   path: boundedString,
   reason: unknownReasonSchema
 }).strict();
+var subscriptionCoverage = external_exports.enum(["flat-rate", "pay-as-you-go", "unknown"]).optional();
 var pricingInputSideSchema = external_exports.discriminatedUnion("state", [
   external_exports.object({ state: external_exports.literal("absent") }).strict(),
-  external_exports.object({ state: external_exports.literal("known"), inputs: pricingInputsSchema }).strict(),
+  external_exports.object({ state: external_exports.literal("known"), subscriptionCoverage, inputs: pricingInputsSchema }).strict(),
   external_exports.object({
     state: external_exports.literal("partial"),
+    subscriptionCoverage,
     inputs: pricingInputsSchema,
     unknowns: external_exports.array(unknownInputSchema).min(1).max(128)
   }).strict(),
-  external_exports.object({ state: external_exports.literal("unknown"), reason: unknownReasonSchema }).strict()
+  external_exports.object({ state: external_exports.literal("unknown"), subscriptionCoverage, reason: unknownReasonSchema }).strict()
 ]);
 var resourceChangeSchema = external_exports.object({
   identity: external_exports.object({
@@ -47031,8 +47033,12 @@ function assertPricingSideInvariants(side) {
 function assertChangeInvariants(resourceChangeSet) {
   const addresses = /* @__PURE__ */ new Set();
   for (const resourceChange of resourceChangeSet.changes) {
-    assertPricingSideInvariants(resourceChange.old);
-    assertPricingSideInvariants(resourceChange.new);
+    for (const side of [resourceChange.old, resourceChange.new]) {
+      assertPricingSideInvariants(side);
+      if (side.state !== "absent" && side.subscriptionCoverage !== void 0 && !["aws_cloudfront_distribution", "AWS::CloudFront::Distribution"].includes(resourceChange.identity.resourceType)) {
+        throw new Error("Only CloudFront distributions can declare subscription coverage");
+      }
+    }
     if (addresses.has(resourceChange.identity.address)) {
       throw new Error(`Duplicate resource identity '${resourceChange.identity.address}'`);
     }
@@ -47287,6 +47293,17 @@ function parsePlanfileJSON(json2) {
     core.info(`Action breakdown: ${JSON.stringify(actionCounts)}`);
   }
   return parsed;
+}
+
+// src/resource-changes/cloudfront.ts
+function withSubscriptionCoverage(side, staging, distribution, targets) {
+  if (side.state === "absent" || targets.includes(void 0)) return side;
+  if (staging !== void 0 && typeof staging !== "boolean") return side;
+  const matches = targets.filter((target) => target === distribution).length;
+  if (staging === true) {
+    return matches || !distribution && targets.length ? side : { ...side, subscriptionCoverage: "pay-as-you-go" };
+  }
+  return matches === 1 ? { ...side, subscriptionCoverage: "flat-rate" } : side;
 }
 
 // src/resource-changes/embedded-inputs.ts
@@ -47665,8 +47682,30 @@ function groupLaunchTemplateSide(plan, group2, side) {
   }
   return ownSide(plan, candidates[0], side);
 }
+var DISTRIBUTION_ARN = /^arn:aws:cloudfront::[0-9]{12}:distribution\/[A-Z0-9]+$/;
+function distributionSide(plan, distribution, side, own2) {
+  const { before_sensitive, after_sensitive, after_unknown } = distribution.change;
+  if (maskedAtPath(side === "old" ? before_sensitive : after_sensitive, ["staging"]) || side === "new" && maskedAtPath(after_unknown, ["staging"]))
+    return own2;
+  const arn = knownValue(distribution, side, ["arn"]);
+  const targets = (plan.resource_changes ?? []).filter(
+    (resource) => resource.provider_name === HASHICORP_AWS_PROVIDER && resource.type === "aws_pricingplanmanager_subscription" && valuesOf(resource, side)
+  ).map((subscription) => {
+    const arns = knownValue(subscription, side, ["resource_arns"]);
+    if (knownValue(subscription, side, ["plan_family"]) !== "CloudFront" || !Array.isArray(arns)) return void 0;
+    const distributions = arns.filter((value) => typeof value === "string" && DISTRIBUTION_ARN.test(value));
+    return distributions.length === 1 ? distributions[0] : void 0;
+  });
+  return withSubscriptionCoverage(
+    own2,
+    knownValue(distribution, side, ["staging"]),
+    typeof arn === "string" ? arn : void 0,
+    targets
+  );
+}
 function resourceSide(plan, resourceChange, side) {
   const own2 = ownSide(plan, resourceChange, side);
+  if (resourceChange.type === "aws_cloudfront_distribution") return distributionSide(plan, resourceChange, side, own2);
   const resolved = resourceChange.type === "aws_autoscaling_group" ? [LAUNCH_TEMPLATE_EMBEDDING, groupLaunchTemplateSide(plan, resourceChange, side)] : resourceChange.type === "aws_ecs_service" ? [TASK_DEFINITION_EMBEDDING, serviceTaskDefinitionSide(plan, resourceChange, side)] : void 0;
   return resolved?.[1] ? embedResolvedInputs(own2, resolved[1], resolved[0]) : own2;
 }
